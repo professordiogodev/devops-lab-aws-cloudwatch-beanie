@@ -36,11 +36,13 @@ Fork this repository, clone your fork and run:
 ./setup.sh
 ```
 
-It creates a Lambda function `beanie-emitter` (read `emitter/handler.py`, it is 25 lines), a schedule that runs it every minute, and the role it needs. The function reads the failure rate (a percentage) from an SSM parameter, `/beanie-lab/error-rate`, which is `0` now. After a minute or two look at the logs:
+Everyone on the course shares one AWS account, so **every name carries your handle** (your IAM user name, lowercase, up to 14 characters), even the metric namespace (`Beanie-<handle>`), or your classmates' numbers would be mixed with yours. `setup.sh` prints it (or run `bash .lab/handle.sh`). Wherever this page says `<handle>`, use that word; in the commands below `$H` is `H=$(bash .lab/handle.sh)`. Never touch something that carries someone else's.
+
+It creates a Lambda function `beanie-emitter-<handle>` (read `emitter/handler.py`, it is 25 lines), a schedule that runs it every minute, and the role it needs. The function reads the failure rate (a percentage) from an SSM parameter, `/beanie-lab/<handle>/error-rate`, which is `0` now. After a minute or two look at the logs:
 
 ```bash
-aws logs tail /aws/lambda/beanie-emitter --since 5m | head -8
-aws logs describe-log-groups --log-group-name-prefix /aws/lambda/beanie-emitter --query 'logGroups[].[logGroupName,retentionInDays,storedBytes]'
+aws logs tail /aws/lambda/beanie-emitter-$H --since 5m | head -8
+aws logs describe-log-groups --log-group-name-prefix /aws/lambda/beanie-emitter-$H --query 'logGroups[].[logGroupName,retentionInDays,storedBytes]'
 ```
 
 Each request is a JSON line with `level`, `status`, `route` and `duration_ms`. `retentionInDays` is empty: **never expire**.
@@ -53,7 +55,7 @@ Each request is a JSON line with `level`, `status`, `route` and `duration_ms`. `
 
 A **metric filter** watches a log group and, for every line that matches a pattern, adds to a metric. For JSON logs the pattern syntax is `{ $.field = "value" }`.
 
-Create two filters on `/aws/lambda/beanie-emitter`, both publishing into the namespace **`Beanie`** with a metric value of `1` per line and `defaultValue` `0` (so that a minute without matching lines publishes a zero instead of a gap):
+Create two filters on `/aws/lambda/beanie-emitter-<handle>`, both publishing into the namespace **`Beanie-<handle>`** with a metric value of `1` per line and `defaultValue` `0` (so that a minute without matching lines publishes a zero instead of a gap):
 
 | Metric | Pattern |
 |--------|---------|
@@ -64,7 +66,7 @@ Create two filters on `/aws/lambda/beanie-emitter`, both publishing into the nam
 aws logs put-metric-filter --help | less
 ```
 
-A metric filter is **not retroactive**: it only counts lines written **after** it exists. Wait two minutes, then see the numbers in the console (**CloudWatch > Metrics > Beanie**) or with `aws cloudwatch get-metric-statistics`.
+A metric filter is **not retroactive**: it only counts lines written **after** it exists. Wait two minutes, then see the numbers in the console (**CloudWatch > Metrics > Beanie-<handle>**) or with `aws cloudwatch get-metric-statistics`.
 
 > **Predict** The emitter writes 60 lines per minute and the failure rate is 0. What do `RequestCount` and `ErrorCount` show for one minute? Now think about `defaultValue`: what would `ErrorCount` show without it?
 
@@ -74,7 +76,7 @@ A metric filter is **not retroactive**: it only counts lines written **after** i
 
 An alarm on the **count** of errors is a bad alarm: 5 errors a minute is a disaster at 6 requests a minute and nothing at 6,000. You want the **rate**, which needs **metric math**: an expression over two metrics.
 
-Create the SNS topic **`beanie-alerts`** first (an email subscription is optional: it stays "pending" until someone confirms it, which is fine here). Then the alarm **`beanie-error-rate-high`**:
+Create the SNS topic **`beanie-alerts-<handle>`** first (an email subscription is optional: it stays "pending" until someone confirms it, which is fine here). Then the alarm **`beanie-error-rate-high-<handle>`**:
 
 - a metric-math expression `100 * errors / requests` (`ReturnData: true`), with `ErrorCount` and `RequestCount` as `Sum` over `60` seconds (`ReturnData: false`);
 - threshold **greater than 5** (percent);
@@ -84,7 +86,7 @@ Create the SNS topic **`beanie-alerts`** first (an email subscription is optiona
 
 ```bash
 aws cloudwatch put-metric-alarm --help | less
-aws cloudwatch describe-alarms --alarm-names beanie-error-rate-high
+aws cloudwatch describe-alarms --alarm-names beanie-error-rate-high-$H
 ```
 
 The alarm starts in `INSUFFICIENT_DATA` and then goes to `OK`.
@@ -95,14 +97,14 @@ The alarm starts in `INSUFFICIENT_DATA` and then goes to `OK`.
 
 ## Part 3 - Dashboard and saved query
 
-Create a dashboard named **`beanie`** (console: **CloudWatch > Dashboards**; CLI: `put-dashboard` with a JSON body) with at least these four widgets:
+Create a dashboard named **`beanie-<handle>`** (console: **CloudWatch > Dashboards**; CLI: `put-dashboard` with a JSON body) with at least these four widgets:
 
 1. a line graph of the **error rate** (a metric-math expression over the two metrics, period 1 minute);
 2. a graph of `RequestCount` and `ErrorCount`;
 3. an **alarm status** widget with your alarm;
 4. a **Logs Insights** table of the failing requests by route.
 
-Save a Logs Insights query named **`beanie-top-errors`** (`fields @timestamp, status, route | filter status >= 500 | stats count() as errors by route | sort errors desc`).
+Save a Logs Insights query named **`beanie-top-errors-<handle>`** (`fields @timestamp, status, route | filter status >= 500 | stats count() as errors by route | sort errors desc`).
 
 > **Think** Which widget would you look at first when your phone buzzes? Which would you look at first on a quiet Monday? Should they be the same?
 
@@ -111,16 +113,16 @@ Save a Logs Insights query named **`beanie-top-errors`** (`fields @timestamp, st
 ## Part 4 - Break it on purpose
 
 ```bash
-aws ssm put-parameter --name /beanie-lab/error-rate --type String --value 60 --overwrite
+aws ssm put-parameter --name /beanie-lab/$H/error-rate --type String --value 60 --overwrite
 ```
 
 From the next minute, 60% of requests fail. Watch the dashboard and, in another terminal:
 
 ```bash
-watch -n 20 "aws cloudwatch describe-alarms --alarm-names beanie-error-rate-high --query 'MetricAlarms[0].[StateValue,StateReason]' --output text"
+watch -n 20 "aws cloudwatch describe-alarms --alarm-names beanie-error-rate-high-$H --query 'MetricAlarms[0].[StateValue,StateReason]' --output text"
 ```
 
-Write down when you raised the rate, when the alarm went to `ALARM`, and when the notification action ran (`aws cloudwatch describe-alarm-history --alarm-name beanie-error-rate-high --history-item-type Action`). Three delays add up: the emitter writes once a minute, CloudWatch publishes metrics a little after the fact, and the alarm needs three consecutive datapoints. Then set the rate back to `0` and watch it recover.
+Write down when you raised the rate, when the alarm went to `ALARM`, and when the notification action ran (`aws cloudwatch describe-alarm-history --alarm-name beanie-error-rate-high-<handle> --history-item-type Action`). Three delays add up: the emitter writes once a minute, CloudWatch publishes metrics a little after the fact, and the alarm needs three consecutive datapoints. Then set the rate back to `0` and watch it recover.
 
 > **Predict** How long, at best, between "the failures start" and "the alarm fires" with a 60-second period and 3 datapoints? Is that acceptable for a cafe? What would you change to be faster, and what would that cost you in false alarms?
 

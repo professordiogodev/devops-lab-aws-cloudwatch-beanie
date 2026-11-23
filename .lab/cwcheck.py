@@ -2,8 +2,16 @@
 import datetime, json, os, re, subprocess, sys, time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 os.chdir(ROOT)
-LG = "/aws/lambda/beanie-emitter"
-ALARM = "beanie-error-rate-high"
+try:
+    H = subprocess.check_output(["bash", ".lab/handle.sh"], stderr=subprocess.STDOUT, text=True).strip()
+except subprocess.CalledProcessError as e:
+    print(e.output.strip()); sys.exit(1)
+print("Your handle: %s (the checks look only at resources named ...-%s)" % (H, H))
+FN = "beanie-emitter-" + H
+LG = "/aws/lambda/" + FN
+ALARM = "beanie-error-rate-high-" + H
+NS = "Beanie-" + H
+PARAM = "/beanie-lab/%s/error-rate" % H
 passed = failed = 0
 
 
@@ -29,7 +37,7 @@ def finish():
 
 
 def set_rate(v):
-    subprocess.run(["aws", "ssm", "put-parameter", "--name", "/beanie-lab/error-rate", "--type", "String", "--value", str(v), "--overwrite"], capture_output=True)
+    subprocess.run(["aws", "ssm", "put-parameter", "--name", PARAM, "--type", "String", "--value", str(v), "--overwrite"], capture_output=True)
 
 
 def wait_for(fn, secs, step=15):
@@ -46,7 +54,7 @@ def wait_for(fn, secs, step=15):
 
 
 print("== The emitter and its logs ==")
-fn = aws("lambda", "get-function", "--function-name", "beanie-emitter")
+fn = aws("lambda", "get-function", "--function-name", FN)
 check("the emitter function exists (run ./setup.sh)", bool(fn))
 if not fn:
     finish()
@@ -60,16 +68,16 @@ check("the log group keeps logs for 7 days (not forever)", lg.get("retentionInDa
 print("== Logs to metrics ==")
 mf = (aws("logs", "describe-metric-filters", "--log-group-name", LG) or {}).get("metricFilters", [])
 by_metric = {t["metricName"]: (f, t) for f in mf for t in f.get("metricTransformations", [])}
-check("a metric filter publishes RequestCount in the namespace Beanie (value 1 per matching line)", "RequestCount" in by_metric and by_metric["RequestCount"][1]["metricNamespace"] == "Beanie" and by_metric["RequestCount"][1]["metricValue"] == "1")
-check("a metric filter publishes ErrorCount in the namespace Beanie", "ErrorCount" in by_metric and by_metric["ErrorCount"][1]["metricNamespace"] == "Beanie")
+check("a metric filter publishes RequestCount in the namespace %s (value 1 per matching line)" % NS, "RequestCount" in by_metric and by_metric["RequestCount"][1]["metricNamespace"] == NS and by_metric["RequestCount"][1]["metricValue"] == "1")
+check("a metric filter publishes ErrorCount in the namespace %s" % NS, "ErrorCount" in by_metric and by_metric["ErrorCount"][1]["metricNamespace"] == NS)
 if "ErrorCount" in by_metric:
     pat = by_metric["ErrorCount"][0].get("filterPattern", "")
     check("the ErrorCount pattern selects failures by status (>= 500) or level, in JSON syntax (%s)" % pat, bool(re.search(r"\$\.status\s*>=?\s*5\d\d|\$\.level\s*=\s*\"?error", pat)))
-check("the metrics receive data (RequestCount in the last 15 minutes)", bool(wait_for(lambda: [d for d in (aws("cloudwatch", "get-metric-statistics", "--namespace", "Beanie", "--metric-name", "RequestCount", "--start-time", (datetime.datetime.utcnow() - datetime.timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"), "--end-time", datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"), "--period", "60", "--statistics", "Sum") or {}).get("Datapoints", []) if d["Sum"] > 0], 240)))
+check("the metrics receive data (RequestCount in the last 15 minutes)", bool(wait_for(lambda: [d for d in (aws("cloudwatch", "get-metric-statistics", "--namespace", NS, "--metric-name", "RequestCount", "--start-time", (datetime.datetime.utcnow() - datetime.timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ"), "--end-time", datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"), "--period", "60", "--statistics", "Sum") or {}).get("Datapoints", []) if d["Sum"] > 0], 240)))
 
 print("== Notification, alarm, dashboard ==")
-topics = [t["TopicArn"] for t in (aws("sns", "list-topics") or {}).get("Topics", []) if t["TopicArn"].endswith(":beanie-alerts")]
-check("an SNS topic named beanie-alerts exists", len(topics) == 1)
+topics = [t["TopicArn"] for t in (aws("sns", "list-topics") or {}).get("Topics", []) if t["TopicArn"].endswith(":beanie-alerts-" + H)]
+check("an SNS topic named beanie-alerts-%s exists" % H, len(topics) == 1)
 al = (aws("cloudwatch", "describe-alarms", "--alarm-names", ALARM) or {}).get("MetricAlarms", [])
 a = al[0] if al else {}
 check("an alarm named %s exists" % ALARM, bool(a), "aws cloudwatch put-metric-alarm ...")
@@ -80,13 +88,13 @@ if a:
     check("it needs several datapoints (3 evaluation periods, at least 2 breaching) of one-minute periods", a.get("EvaluationPeriods", 0) >= 3 and a.get("DatapointsToAlarm", a.get("EvaluationPeriods", 0)) >= 2 and all(m.get("Period", 60) == 60 for m in a.get("Metrics", []) if m.get("MetricStat")))
     check("missing data does not raise the alarm (TreatMissingData notBreaching)", a.get("TreatMissingData") == "notBreaching", str(a.get("TreatMissingData")))
     check("the alarm notifies the topic when it fires AND when it recovers", bool(topics) and topics[0] in a.get("AlarmActions", []) and topics[0] in a.get("OKActions", []))
-d = aws("cloudwatch", "get-dashboard", "--dashboard-name", "beanie")
+d = aws("cloudwatch", "get-dashboard", "--dashboard-name", "beanie-" + H)
 widgets = json.loads(d["DashboardBody"]).get("widgets", []) if d else []
-check("a dashboard named beanie with at least 4 widgets", len(widgets) >= 4, "aws cloudwatch put-dashboard")
+check("a dashboard named beanie-%s with at least 4 widgets" % H, len(widgets) >= 4, "aws cloudwatch put-dashboard")
 body = json.dumps(widgets)
 check("it shows the request count, the error rate (a metric-math expression) and the alarm", "RequestCount" in body and "ErrorCount" in body and ("alarm" in body.lower()) and ("/" in body))
-qd = [q for q in (aws("logs", "describe-query-definitions") or {}).get("queryDefinitions", []) if q["name"].startswith("beanie-")]
-check("a saved Logs Insights query whose name starts with beanie- (and which filters or aggregates)", bool(qd) and any(re.search(r"stats|filter|sort", q["queryString"]) for q in qd))
+qd = [q for q in (aws("logs", "describe-query-definitions") or {}).get("queryDefinitions", []) if q["name"].startswith("beanie-") and q["name"].endswith("-" + H)]
+check("a saved Logs Insights query named beanie-...-%s (and which filters or aggregates)" % H, bool(qd) and any(re.search(r"stats|filter|sort", q["queryString"]) for q in qd))
 
 print("== Raise the error rate and wait for the alarm (about 8 minutes) ==")
 t0 = time.time()

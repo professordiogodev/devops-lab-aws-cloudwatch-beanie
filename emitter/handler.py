@@ -1,6 +1,7 @@
 """PROVIDED. Pretends to be Beanie: once a minute it writes 60 JSON request lines to its log.
-The share of failing requests comes from the SSM parameter /beanie-lab/error-rate (a percentage, 0 to 100)."""
+The share of failing requests comes from the SSM parameter named in the environment variable ERROR_RATE_PARAM, /beanie-lab/<your handle>/error-rate (a percentage, 0 to 100)."""
 import json
+import os
 import random
 import time
 
@@ -12,7 +13,7 @@ ROUTES = ["/api/menu", "/api/orders", "/api/orders/{id}"]
 
 def error_rate():
     try:
-        return float(ssm.get_parameter(Name="/beanie-lab/error-rate")["Parameter"]["Value"])
+        return float(ssm.get_parameter(Name=os.environ.get("ERROR_RATE_PARAM", "/beanie-lab/error-rate"))["Parameter"]["Value"])
     except Exception:
         return 0.0
 
