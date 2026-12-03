@@ -66,7 +66,7 @@ Create two filters on `/aws/lambda/beanie-emitter-<handle>`, both publishing int
 aws logs put-metric-filter --help | less
 ```
 
-A metric filter is **not retroactive**: it only counts lines written **after** it exists. Wait two minutes, then see the numbers in the console (**CloudWatch > Metrics > Beanie-<handle>**) or with `aws cloudwatch get-metric-statistics`.
+A metric filter is **not retroactive**: it only counts lines written **after** it exists. Wait two minutes, then see the numbers in the console (**CloudWatch > Metrics >** `Beanie-<handle>`) or with `aws cloudwatch get-metric-statistics`.
 
 > **Predict** The emitter writes 60 lines per minute and the failure rate is 0. What do `RequestCount` and `ErrorCount` show for one minute? Now think about `defaultValue`: what would `ErrorCount` show without it?
 
