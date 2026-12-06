@@ -24,7 +24,7 @@ Last Thursday the order error rate was 40% for fifteen minutes, and the first pe
 > - Raise the error rate yourself and watch your alarm fire and recover
 > - Tear down and prove it
 
-**Time:** 105-120 min | **Cost:** free tier (one Lambda a minute, three small CloudWatch things) | **You need:** an AWS administrator user, the AWS CLI v2, Python 3 and a terminal.
+**Time:** 90-105 min | **Cost:** free tier (one Lambda a minute, three small CloudWatch things) | **You need:** an AWS administrator user, the AWS CLI v2, Python 3 and a terminal.
 
 ---
 
@@ -47,6 +47,8 @@ aws logs describe-log-groups --log-group-name-prefix /aws/lambda/beanie-emitter-
 
 Each request is a JSON line with `level`, `status`, `route` and `duration_ms`. `retentionInDays` is empty: **never expire**.
 
+> **No log group yet?** Lambda creates it the first time the function runs. If `describe-log-groups` returns an empty list, wait a minute and try again.
+
 > **Think** Lambda created this log group by itself with no retention. Over a year of this emitter, how much would that cost, and who would notice? Set a retention of **7 days** now (`aws logs put-retention-policy`).
 
 ---
@@ -67,6 +69,27 @@ aws logs put-metric-filter --help | less
 ```
 
 A metric filter is **not retroactive**: it only counts lines written **after** it exists. Wait two minutes, then see the numbers in the console (**CloudWatch > Metrics >** `Beanie-<handle>`) or with `aws cloudwatch get-metric-statistics`.
+
+<details>
+<summary>Stuck? Show the two filters</summary>
+
+`--filter-pattern` is the JSON pattern from the table, and `--metric-transformations` says where the number goes (`defaultValue=0` fills the minutes with no matching line):
+
+```bash
+LG=/aws/lambda/beanie-emitter-$H
+
+aws logs put-metric-filter --log-group-name $LG --filter-name requests-$H \
+  --filter-pattern '{ $.msg = "request" }' \
+  --metric-transformations metricName=RequestCount,metricNamespace=Beanie-$H,metricValue=1,defaultValue=0
+
+aws logs put-metric-filter --log-group-name $LG --filter-name errors-$H \
+  --filter-pattern '{ $.status >= 500 }' \
+  --metric-transformations metricName=ErrorCount,metricNamespace=Beanie-$H,metricValue=1,defaultValue=0
+```
+
+Use single quotes around the pattern, so the shell leaves `$.msg` alone. Running the same command again just replaces the filter.
+
+</details>
 
 > **Predict** The emitter writes 60 lines per minute and the failure rate is 0. What do `RequestCount` and `ErrorCount` show for one minute? Now think about `defaultValue`: what would `ErrorCount` show without it?
 
@@ -89,6 +112,30 @@ aws cloudwatch put-metric-alarm --help | less
 aws cloudwatch describe-alarms --alarm-names beanie-error-rate-high-$H
 ```
 
+<details>
+<summary>Stuck? Show the topic and the alarm</summary>
+
+A metric-math alarm has no `--metric-name`: it takes a `--metrics` list. One entry is the expression (it returns the result), the others are the raw metrics it reads (they return nothing themselves). The `Id` of a raw metric is the name you use inside the expression:
+
+```bash
+TOPIC=$(aws sns create-topic --name beanie-alerts-$H --query TopicArn --output text)
+
+aws cloudwatch put-metric-alarm --alarm-name beanie-error-rate-high-$H \
+  --evaluation-periods 3 --datapoints-to-alarm 3 \
+  --threshold 5 --comparison-operator GreaterThanThreshold \
+  --treat-missing-data notBreaching \
+  --alarm-actions $TOPIC --ok-actions $TOPIC \
+  --metrics '[
+    {"Id":"rate","Expression":"100 * errors / requests","Label":"error rate (%)","ReturnData":true},
+    {"Id":"errors","ReturnData":false,"MetricStat":{"Metric":{"Namespace":"Beanie-'$H'","MetricName":"ErrorCount"},"Period":60,"Stat":"Sum"}},
+    {"Id":"requests","ReturnData":false,"MetricStat":{"Metric":{"Namespace":"Beanie-'$H'","MetricName":"RequestCount"},"Period":60,"Stat":"Sum"}}
+  ]'
+```
+
+The odd `'$H'` inside the JSON closes the single quote, lets the shell put your handle in, and opens the quote again.
+
+</details>
+
 The alarm starts in `INSUFFICIENT_DATA` and then goes to `OK`.
 
 > **Think** `TreatMissingData` has four values: `missing`, `notBreaching`, `breaching` and `ignore`. At 3 a.m. the traffic is zero for ten minutes and the metric has no datapoints. What does your alarm do with each of the four? Which is right for an alarm on an error *rate*, and which would you choose for an alarm on "the heartbeat must arrive every minute"?
@@ -105,6 +152,35 @@ Create a dashboard named **`beanie-<handle>`** (console: **CloudWatch > Dashboar
 4. a **Logs Insights** table of the failing requests by route.
 
 Save a Logs Insights query named **`beanie-top-errors-<handle>`** (`fields @timestamp, status, route | filter status >= 500 | stats count() as errors by route | sort errors desc`).
+
+<details>
+<summary>Stuck? Show a dashboard with the four widgets</summary>
+
+The body is JSON: a list of widgets, each with a `type`, a place on the grid (`x`, `y`, `width`, `height`) and `properties`. The first graph reuses the alarm's trick: two hidden metrics and one expression that is drawn. The alarm widget needs the alarm's **ARN**, not its name:
+
+```bash
+REGION=$(aws configure get region || echo "$AWS_DEFAULT_REGION")
+ALARM_ARN=$(aws cloudwatch describe-alarms --alarm-names beanie-error-rate-high-$H --query 'MetricAlarms[0].AlarmArn' --output text)
+
+aws cloudwatch put-dashboard --dashboard-name beanie-$H --dashboard-body '{"widgets":[
+ {"type":"metric","x":0,"y":0,"width":12,"height":6,"properties":{"title":"Error rate (%)","region":"'$REGION'","period":60,"stat":"Sum","metrics":[
+   [{"expression":"100 * errors / requests","label":"error rate","id":"rate"}],
+   ["Beanie-'$H'","ErrorCount",{"id":"errors","visible":false}],
+   ["Beanie-'$H'","RequestCount",{"id":"requests","visible":false}]]}},
+ {"type":"metric","x":12,"y":0,"width":12,"height":6,"properties":{"title":"Requests and errors","region":"'$REGION'","period":60,"stat":"Sum","metrics":[
+   ["Beanie-'$H'","RequestCount"],["Beanie-'$H'","ErrorCount"]]}},
+ {"type":"alarm","x":0,"y":6,"width":8,"height":4,"properties":{"title":"Alarm","alarms":["'$ALARM_ARN'"]}},
+ {"type":"log","x":8,"y":6,"width":16,"height":6,"properties":{"title":"Failing requests by route","region":"'$REGION'","view":"table",
+   "query":"SOURCE '"'"'/aws/lambda/beanie-emitter-'$H"'"' | filter status >= 500 | stats count() as errors by route | sort errors desc"}}
+]}'
+
+aws logs put-query-definition --name beanie-top-errors-$H --log-group-names /aws/lambda/beanie-emitter-$H \
+  --query-string 'fields @timestamp, status, route | filter status >= 500 | stats count() as errors by route | sort errors desc'
+```
+
+`put-dashboard` answers `"DashboardValidationMessages": []` when the body is valid. You can also build the same dashboard by clicking in **CloudWatch > Dashboards**: it is slower, but you see each widget appear.
+
+</details>
 
 > **Think** Which widget would you look at first when your phone buzzes? Which would you look at first on a quiet Monday? Should they be the same?
 
@@ -134,7 +210,7 @@ Write down when you raised the rate, when the alarm went to `ALARM`, and when th
 ./verify.sh
 ```
 
-It reads everything you built (retention, filters, topic, alarm, dashboard, saved query), then **raises the error rate itself** and waits for your alarm to fire, checks that the SNS action ran, lowers it and waits for recovery. It takes about 15 minutes and always sets the rate back to 0. Fix what is red and run it again until it ends with **ALL CHECKS PASSED**. Paste the output into `SUBMISSION.md` **before** you tear down.
+It reads everything you built (retention, filters, topic, alarm, dashboard, saved query), then **raises the error rate itself** and waits for your alarm to fire, checks that the SNS action ran, lowers it and waits for recovery. It takes about 8 to 10 minutes and always sets the rate back to 0. Fix what is red and run it again until it ends with **ALL CHECKS PASSED**. Paste the output into `SUBMISSION.md` **before** you tear down.
 
 > **Stuck?** `ErrorCount` has no data: the pattern is wrong (JSON patterns use `{ $.status >= 500 }`, with `$.`); remember filters are not retroactive. The alarm stays in `INSUFFICIENT_DATA`: with metric math both inputs need data; set `defaultValue` to 0. The alarm never fires: the threshold is a percentage (5, not 0.05), or the expression divides by zero. The action did not run: the topic ARN is missing from `AlarmActions`. The dashboard check fails: the alarm widget has `"type": "alarm"` and `properties.alarms` with the alarm's ARN.
 
