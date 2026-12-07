@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Creates the emitter: a Lambda function that runs once a minute and logs 60 JSON requests. Run once: ./setup.sh
 set -u
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then echo "Run this without sudo: ./setup.sh (with sudo, the files it creates belong to root)." >&2; exit 1; fi
 cd "$(dirname "$0")"
 L=aws-cloudwatch-beanie
 H=$(bash .lab/handle.sh) || exit 1

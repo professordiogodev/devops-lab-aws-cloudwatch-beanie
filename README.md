@@ -59,6 +59,8 @@ Fork this repository, clone your fork and run:
 ./setup.sh
 ```
 
+Run it **without** `sudo`.
+
 Everyone on the course shares one AWS account, so **every name carries your handle** (your IAM user name, lowercase, up to 14 characters), even the metric namespace (`Beanie-<handle>`), or your classmates' numbers would be mixed with yours. `setup.sh` prints it (or run `bash .lab/handle.sh`). Wherever this page says `<handle>`, use that word; in the commands below `$H` is `H=$(bash .lab/handle.sh)`. Never touch something that carries someone else's.
 
 It creates a Lambda function `beanie-emitter-<handle>` (read `emitter/handler.py`, it is 25 lines), a schedule that runs it every minute, and the role it needs. The function reads the failure rate (a percentage) from an SSM parameter, `/beanie-lab/<handle>/error-rate`, which is `0` now. After a minute or two look at the logs:
